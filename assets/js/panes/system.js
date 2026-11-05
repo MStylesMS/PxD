@@ -18,6 +18,7 @@
 
     var _warnings = [];           // [{ msg, ts }]
     var _zoneLastSeen = {};       // zoneId → timestamp
+    var _zonePayload = {};        // zoneId → last state message
     var _zoneTimers = {};         // zoneId → setInterval id
     var _cleanupTimer = null;
 
@@ -61,21 +62,38 @@
     }
 
     // ── Zone heartbeat rendering ───────────────────────────────────────────
-    function renderZoneStatus(zoneId, label, isUp) {
+    // kind: 'up' (heartbeat, powered on), 'off' (heartbeat, powered off), 'down' (no heartbeat)
+    function zoneKindColor(kind) {
+        var token = kind === 'up' ? '--pxd-zone-up' : '--pxd-zone-down';
+        var fallback = kind === 'up' ? '#321111' : '#ffff00';
+        return (getComputedStyle(document.documentElement).getPropertyValue(token).trim() || fallback);
+    }
+
+    function zoneKindText(zone, kind) {
+        if (kind === 'up') return zone.upText || (zone.label + ' Connected');
+        if (kind === 'off') return zone.offText || (zone.label + ' Off');
+        return zone.downText || (zone.label + ' Disconnected');
+    }
+
+    // A zone with offText (the TV) is off when PFx reports the screen asleep.
+    function zoneIsOff(zone, payload) {
+        if (!zone.offText || !payload || typeof payload !== 'object') return false;
+        var current = payload.current_state;
+        if (current && current.screenAwake === false) return true;
+        if (payload.screenAwake === false) return true;
+        if (payload.status === 'screen_asleep') return true;
+        if (current && current.status === 'screen_asleep') return true;
+        return false;
+    }
+
+    function renderZoneStatus(zone, kind) {
         var bar = _root && _root.querySelector('#pfxWarnings');
         if (!bar) return;
-        var el = bar.querySelector('[data-zone="' + zoneId + '"]');
+        var el = bar.querySelector('[data-zone="' + zone.id + '"]');
         if (!el) return;
-
-        if (isUp) {
-            el.style.color = (getComputedStyle(document.documentElement).getPropertyValue('--pxd-zone-up').trim() || '#321111');
-            el.style.fontWeight = '600';
-            el.textContent = label + ' Connected';
-        } else {
-            el.style.color = (getComputedStyle(document.documentElement).getPropertyValue('--pxd-zone-down').trim() || '#ffff00');
-            el.style.fontWeight = '700';
-            el.textContent = label + ' Disconnected';
-        }
+        el.style.color = zoneKindColor(kind);
+        el.style.fontWeight = kind === 'up' ? '600' : '700';
+        el.textContent = zoneKindText(zone, kind);
     }
 
     // ── Build warning handler for a topic pattern ──────────────────────────
@@ -105,14 +123,16 @@
     function makeZoneHandler(zone) {
         return function (payload) {
             _zoneLastSeen[zone.id] = Date.now();
-            renderZoneStatus(zone.id, zone.label, true);
+            _zonePayload[zone.id] = payload;
+            renderZoneStatus(zone, zoneIsOff(zone, payload) ? 'off' : 'up');
         };
     }
 
     // ── Build warning bar HTML ─────────────────────────────────────────────
     function buildZoneBadges(watchZones) {
         return watchZones.map(function (z) {
-            return '<span data-zone="' + z.id + '" style="color:var(--pxd-zone-down, #ffff00);font-weight:700;">' + z.label + ' \u2717</span>';
+            var text = z.downText || (z.label + ' Disconnected');
+            return '<span data-zone="' + z.id + '" style="color:var(--pxd-zone-down, #ffff00);font-weight:700;">' + text + '</span>';
         }).join('');
     }
 
@@ -161,8 +181,9 @@
             var timeoutMs = zone.timeoutMs || 15000;
             _zoneTimers[zone.id] = setInterval(function () {
                 var seen = _zoneLastSeen[zone.id];
-                var isUp = seen > 0 && (Date.now() - seen) < timeoutMs;
-                renderZoneStatus(zone.id, zone.label, isUp);
+                var fresh = seen > 0 && (Date.now() - seen) < timeoutMs;
+                var kind = !fresh ? 'down' : (zoneIsOff(zone, _zonePayload[zone.id]) ? 'off' : 'up');
+                renderZoneStatus(zone, kind);
             }, 1000);
         });
 
